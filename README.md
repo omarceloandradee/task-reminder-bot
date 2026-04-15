@@ -40,5 +40,5 @@ Os lembretes são enviados automaticamente no horário agendado via mensagem pri
 ### 1. Clone o repositório
 
 ```bash
-git clone https://github.com/seu-usuario/task-reminder-bot.git
+git clone https://github.com/omarceloandradee/task-reminder-bot
 cd task-reminder-bot
