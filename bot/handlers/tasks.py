@@ -1,153 +1,212 @@
-import logging
-from telegram import Update
+from typing import Literal
+
+from telegram import LinkPreviewOptions, Update
 from telegram.ext import ContextTypes, ConversationHandler
 
-from bot.models.task import Task
-from bot.services.task_service import TaskService
-
-logger = logging.getLogger(__name__)
+from bot.handlers.common import Request
+from bot.models.task import DeliveryState, InputError, validate_description
+from bot.services.task_service import MAX_REFERENCE
 
 ADD_DESC = 1
-REMOVE_NUM = 2
+REMOVE_REF = 3
+COMPLETE_REF = 4
+EDIT_TASK = 5
+MAX_PAGE = 100_000
+DELIVERY_LABELS = {
+    DeliveryState.LEGACY: "entrega anterior desconhecida",
+    DeliveryState.PENDING: "programado",
+    DeliveryState.RESERVED: "em processamento",
+    DeliveryState.SENT: "entregue",
+    DeliveryState.FAILED: "falhou",
+    DeliveryState.EXPIRED: "expirado",
+    DeliveryState.CANCELLED: "cancelado",
+}
+EDIT_HELP = (
+    "Informe o número da tarefa e a alteração, por exemplo:\n"
+    "/editar 42 Revisar o relatório\n"
+    "/editar 42 --lembrete Revisar o relatório amanhã às 09:30\n"
+    "/editar 42 --sem-lembrete"
+)
 
-# --- Funções auxiliares internas ---
 
-async def _create_and_save_task(user_id: str, description: str):
-    new_task = Task(user_id=user_id, descricao=description)
-    return TaskService.add_task(new_task)
+def positive_number(raw: str, maximum: int) -> int:
+    if len(raw) <= len(str(maximum)) and raw.isascii() and raw.isdecimal():
+        if 1 <= (number := int(raw)) <= maximum:
+            return number
+    raise InputError("Informe um número válido.")
 
-async def _build_task_list_message(user_id: str) -> tuple[list[str], dict]:
-    tasks = TaskService.get_tasks_by_user(user_id)
-    if not tasks:
-        return None, None
 
-    lines = ["📋 *Suas Tarefas:*"]
-    mapping = {}
-    for i, task in enumerate(tasks, start=1):
-        status_emoji = "✅" if task.status == "concluida" else "⏳"
-        reminder_info = f" - ⏰ {task.data_hora.strftime('%d/%m %H:%M')}" if task.data_hora else ""
-        lines.append(f"{i}. {status_emoji} {task.descricao}{reminder_info}")
-        mapping[str(i)] = task.id
-    return lines, mapping
-
-# --- Handlers para /add ---
-
-async def add_conversation_entry(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Ponto de entrada do comando /add. Se vier com argumentos, cria direto; senão inicia conversa."""
+async def add_conversation_entry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    request = Request.from_update(update, context)
     if context.args:
-        return await _add_task_direct(update, context)
-
-    await update.message.reply_text(
-        "📝 *Nova Tarefa*\n\n"
-        "Digite a descrição da tarefa.\n"
-        "Exemplo: `Estudar Python`\n\n"
-        "/cancelar para abortar.",
-        parse_mode='Markdown'
-    )
+        return await _add(request, " ".join(context.args), ConversationHandler.END)
+    await request.message.reply_text("📝 Digite a descrição da tarefa ou /cancelar.")
     return ADD_DESC
 
-async def _add_task_direct(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user_id = str(update.effective_user.id)
-    description = ' '.join(context.args).strip()
-    if not description:
-        await update.message.reply_text("❌ A descrição não pode estar vazia.")
-        return ConversationHandler.END
 
+async def add_description_received(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    request = Request.from_update(update, context)
+    return await _add(request, request.message.text or "", ADD_DESC)
+
+
+async def _add(request: Request, text: str, on_invalid: int) -> int:
     try:
-        saved = await _create_and_save_task(user_id, description)
-        await update.message.reply_text(f"✅ Tarefa adicionada: *{saved.descricao}*", parse_mode='Markdown')
-    except Exception as e:
-        logger.error(f"Erro ao adicionar tarefa direta: {e}", exc_info=True)
-        await update.message.reply_text("❌ Não foi possível adicionar a tarefa. Tente novamente.")
+        description = validate_description(text)
+    except InputError as exc:
+        await request.message.reply_text(str(exc))
+        return on_invalid
+    created = await request.services.tasks.create(
+        request.owner, request.chat, request.message.message_id, description
+    )
+    await request.message.reply_text(
+        "✅ Tarefa adicionada." if created else "Esta mensagem já foi processada."
+    )
     return ConversationHandler.END
 
-async def add_description_received(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user_id = str(update.effective_user.id)
-    description = update.message.text.strip()
-    if not description:
-        await update.message.reply_text("❌ Descrição vazia. Tente novamente ou /cancelar.")
-        return ADD_DESC
 
+async def list_tasks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    request = Request.from_update(update, context)
     try:
-        saved = await _create_and_save_task(user_id, description)
-        await update.message.reply_text(f"✅ Tarefa adicionada: *{saved.descricao}*", parse_mode='Markdown')
-    except Exception as e:
-        logger.error(f"Erro ao adicionar tarefa via conversa: {e}", exc_info=True)
-        await update.message.reply_text("❌ Erro ao salvar. Tente novamente mais tarde.")
-    return ConversationHandler.END
-
-# --- Handlers para /listar ---
-
-async def list_tasks(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user_id = str(update.effective_user.id)
-    lines, mapping = await _build_task_list_message(user_id)
-
-    if not lines:
-        await update.message.reply_text("📭 Você não tem tarefas cadastradas.")
+        page = positive_number(" ".join(context.args or ["1"]), MAX_PAGE)
+    except InputError:
+        await request.message.reply_text("Use /listar <página> com um número válido.")
         return
 
-    context.user_data['task_mapping'] = mapping
-    message = "\n".join(lines) + "\n\nPara remover, use `/remover <número>`"
-    await update.message.reply_text(message, parse_mode='Markdown')
+    tasks, has_next = await request.services.tasks.list_page(request.owner, page)
+    if not tasks:
+        await request.message.reply_text(
+            "📭 Você não tem tarefas cadastradas." if page == 1 else "Página vazia. Use /listar."
+        )
+        return
 
-# --- Handlers para /remover ---
+    lines = [f"📋 Suas tarefas · página {page}"]
+    for task in tasks:
+        status = "✅" if task.status == "concluida" else "⏳"
+        description = " ".join(task.description.split())
+        if len(description) > 180:
+            description = description[:179] + "…"
+        line = f"{task.reference}. {status} {description}"
+        if task.due_at:
+            local = task.due_at.astimezone(request.services.parser.timezone)
+            line += f" · {local:%d/%m/%Y %H:%M} ({DELIVERY_LABELS[task.delivery]})"
+        elif task.delivery == DeliveryState.CANCELLED:
+            line += " · lembrete cancelado"
+        lines.append(line)
 
-async def remove_conversation_entry(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Entrada do /remover. Se já recebeu número, tenta remover direto."""
+    links = []
+    if page > 1:
+        links.append(f"Anterior: /listar {page - 1}")
+    if has_next and page < MAX_PAGE:
+        links.append(f"Próxima: /listar {page + 1}")
+    lines.extend(["", "Use o número com /concluir, /editar ou /remover.", *links])
+    await request.message.reply_text(
+        "\n".join(lines), link_preview_options=LinkPreviewOptions(is_disabled=True)
+    )
+
+
+async def remove_conversation_entry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    return await _reference_entry(update, context, "remover", REMOVE_REF)
+
+
+async def complete_conversation_entry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    return await _reference_entry(update, context, "concluir", COMPLETE_REF)
+
+
+async def _reference_entry(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    action: Literal["remover", "concluir"],
+    state: int,
+) -> int:
+    request = Request.from_update(update, context)
     if context.args:
-        return await _remove_task_direct(update, context)
+        return await _apply_reference(
+            request, " ".join(context.args), action, ConversationHandler.END
+        )
+    await request.message.reply_text(
+        f"Digite o número da tarefa para {action}. Consulte /listar ou use /cancelar."
+    )
+    return state
 
-    user_id = str(update.effective_user.id)
-    lines, mapping = await _build_task_list_message(user_id)
 
-    if not lines:
-        await update.message.reply_text("📭 Nenhuma tarefa para remover.")
-        return ConversationHandler.END
+async def remove_reference_received(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    request = Request.from_update(update, context)
+    return await _apply_reference(request, request.message.text or "", "remover", REMOVE_REF)
 
-    context.user_data['task_mapping'] = mapping
-    lines.insert(0, "🗑️ *Qual tarefa deseja remover?*\n")
-    lines.append("\nDigite apenas o *número* ou /cancelar.")
-    await update.message.reply_text("\n".join(lines), parse_mode='Markdown')
-    return REMOVE_NUM
 
-async def _remove_task_direct(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user_id = str(update.effective_user.id)
-    number_str = context.args[0]
-    tasks = TaskService.get_tasks_by_user(user_id)
-    mapping = {str(i): task.id for i, task in enumerate(tasks, start=1)}
-    task_id = mapping.get(number_str)
+async def complete_reference_received(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    request = Request.from_update(update, context)
+    return await _apply_reference(request, request.message.text or "", "concluir", COMPLETE_REF)
 
-    if not task_id:
-        await update.message.reply_text("Número inválido. Use `/listar` para ver os números.")
-        return ConversationHandler.END
 
-    return await _delete_and_reply(update, user_id, task_id, number_str)
-
-async def remove_number_received(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user_id = str(update.effective_user.id)
-    number_str = update.message.text.strip()
-    mapping = context.user_data.get('task_mapping', {})
-
-    if not mapping:
-        # Recarrega mapeamento se necessário
-        _, mapping = await _build_task_list_message(user_id)
-        context.user_data['task_mapping'] = mapping
-
-    task_id = mapping.get(number_str)
-    if not task_id:
-        await update.message.reply_text("❌ Número inválido. Digite um número da lista ou /cancelar.")
-        return REMOVE_NUM
-
-    return await _delete_and_reply(update, user_id, task_id, number_str)
-
-async def _delete_and_reply(update: Update, user_id: str, task_id: str, display_number: str):
+async def _apply_reference(
+    request: Request, text: str, action: Literal["remover", "concluir"], on_invalid: int
+) -> int:
     try:
-        success = TaskService.delete_task(task_id, user_id)
-        if success:
-            await update.message.reply_text(f"🗑️ Tarefa {display_number} removida com sucesso!")
-        else:
-            await update.message.reply_text(f"❌ Não foi possível remover a tarefa {display_number}.")
-    except Exception as e:
-        logger.error(f"Erro ao remover tarefa {task_id}: {e}", exc_info=True)
-        await update.message.reply_text("❌ Erro interno ao remover.")
+        reference = positive_number(text.strip(), MAX_REFERENCE)
+    except InputError as exc:
+        await request.message.reply_text(f"{exc} Consulte /listar.")
+        return on_invalid
+
+    tasks = request.services.tasks
+    if action == "remover":
+        changed = await tasks.remove(request.owner, reference)
+        reply = "🗑️ Tarefa removida."
+    else:
+        changed = await tasks.complete(request.owner, reference)
+        reply = "✅ Tarefa concluída."
+    await request.message.reply_text(reply if changed else "Tarefa indisponível. Consulte /listar.")
+    return ConversationHandler.END if changed else on_invalid
+
+
+async def edit_conversation_entry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    request = Request.from_update(update, context)
+    if context.args:
+        return await _edit(request, " ".join(context.args), ConversationHandler.END)
+    await request.message.reply_text(
+        f"{EDIT_HELP}\n\nEnvie o número e a alteração ou use /cancelar."
+    )
+    return EDIT_TASK
+
+
+async def edit_text_received(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    request = Request.from_update(update, context)
+    return await _edit(request, request.message.text or "", EDIT_TASK)
+
+
+async def _edit(request: Request, text: str, on_invalid: int) -> int:
+    try:
+        parts = text.split(maxsplit=1)
+        if len(parts) != 2:
+            raise InputError(EDIT_HELP)
+        reference = positive_number(parts[0], MAX_REFERENCE)
+        value = parts[1].strip()
+        mode, _, phrase = value.partition(" ")
+        cancelled = value == "--sem-lembrete"
+        reminder = None
+        description = None
+        if mode == "--lembrete":
+            reminder = request.services.parser.parse(phrase)
+        elif not cancelled:
+            if value.startswith("--"):
+                raise InputError(EDIT_HELP)
+            description = validate_description(value)
+    except InputError as exc:
+        await request.message.reply_text(str(exc))
+        return on_invalid
+
+    changed = await request.services.tasks.edit(
+        request.owner,
+        reference,
+        request.chat,
+        description=description,
+        reminder=reminder,
+        cancel_reminder=cancelled,
+    )
+    if not changed:
+        await request.message.reply_text(
+            "Tarefa indisponível para essa alteração. Lembretes exigem tarefas pendentes."
+        )
+        return on_invalid
+    await request.message.reply_text("✅ Tarefa atualizada.")
     return ConversationHandler.END

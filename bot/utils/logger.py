@@ -1,10 +1,18 @@
 import logging
 
-def setup_logging():
+
+class ApplicationLogs(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        # Dependency messages may contain HTTP URLs, headers or response data.
+        return record.name in {"__main__", "main"} or record.name.startswith("bot.")
+
+
+def setup_logging() -> None:
+    handler = logging.StreamHandler()
+    handler.addFilter(ApplicationLogs())
     logging.basicConfig(
-        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-        level=logging.INFO
+        handlers=[handler],
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+        level=logging.INFO,
+        force=True,
     )
-    # Reduz verbosidade de bibliotecas externas
-    logging.getLogger("httpx").setLevel(logging.WARNING)
-    logging.getLogger("telegram").setLevel(logging.WARNING)
