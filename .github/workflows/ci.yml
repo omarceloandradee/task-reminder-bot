@@ -68,7 +68,7 @@ jobs:
         run: |
           set -euo pipefail
           status="$(npx --yes supabase@3.5.0 status --output-format json)"
-          key="$(python -c 'import json, sys; env = json.load(sys.stdin)["env"]; print(env.get("SERVICE_ROLE_KEY") or env.get("SECRET_KEY") or "")' <<< "$status")"
+          key="$(python -c 'import json, sys; status = json.load(sys.stdin); print(status.get("SERVICE_ROLE_KEY") or status.get("SECRET_KEY") or "")' <<< "$status")"
           test -n "$key"
           echo "::add-mask::$key"
           TEST_SUPABASE_URL=http://127.0.0.1:54321 TEST_SUPABASE_BACKEND_KEY="$key" \
