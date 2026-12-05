@@ -15,6 +15,9 @@ EXPRESSION = re.compile(
     re.IGNORECASE,
 )
 MAX_RELATIVE = timedelta(days=365)
+INVALID_CLOCK_MESSAGE = (
+    "Horário inválido. Use 09:30, 9h ou 9h30, com horas de 0 a 23 e minutos de 0 a 59."
+)
 
 
 @dataclass(frozen=True)
@@ -49,11 +52,11 @@ class TimeParser:
         raw_time = match["tomorrow_time"] or match["today_time"]
         clock = CLOCK.fullmatch(raw_time.removesuffix("."))
         if not clock:
-            raise InputError("Horário inválido. Use 09:30, 9h ou 9h30.")
+            raise InputError(INVALID_CLOCK_MESSAGE)
         hour = int(clock[1])
         minute = int(clock[3] or clock[4] or "0")
         if hour > 23 or minute > 59:
-            raise InputError("Use horas de 0 a 23 e minutos de 0 a 59.")
+            raise InputError(INVALID_CLOCK_MESSAGE)
         local_now = now.astimezone(self.timezone)
         day = local_now.date() + timedelta(days=bool(match["tomorrow"]))
         scheduled = datetime.combine(day, time(hour, minute))

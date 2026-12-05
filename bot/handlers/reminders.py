@@ -1,4 +1,5 @@
 from telegram import LinkPreviewOptions, Update
+from telegram.error import NetworkError
 from telegram.ext import ContextTypes, ConversationHandler
 
 from bot.handlers.common import Request
@@ -32,7 +33,11 @@ async def _create_reminder(request: Request, text: str, on_invalid: int) -> int:
     try:
         reminder = request.services.parser.parse(text)
     except InputError as exc:
-        await request.message.reply_text(str(exc))
+        try:
+            await request.message.reply_text(str(exc))
+        except NetworkError as delivery_error:
+            # Keep the validation message available to the application's error handler.
+            raise exc from delivery_error
         return on_invalid
 
     created = await request.services.tasks.create(

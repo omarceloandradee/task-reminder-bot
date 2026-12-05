@@ -9,6 +9,7 @@ import httpx
 import pytest
 import pytest_asyncio
 from telegram import Update
+from telegram.error import NetworkError
 from telegram.request import HTTPXRequest
 
 from bot.handlers.common import Services
@@ -96,6 +97,49 @@ async def test_reminder_validation_guided_direct_and_replay(bot):
     tasks.create.return_value = False
     await dispatch(application, 5, "/lembrar Reunião *_* daqui 2 horas")
     assert replies[-1]["text"] == "Esta mensagem já foi processada."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("guided", [False, True], ids=["direct", "guided"])
+@pytest.mark.parametrize("reply_fails", [False, True], ids=["normal-reply", "network-error"])
+async def test_reminder_rejects_99h_without_creating_task(
+    bot, monkeypatch, caplog, guided, reply_fails
+):
+    application, tasks, replies = bot
+    if guided:
+        await dispatch(application, 1, "/lembrar")
+
+    if reply_fails:
+        original_request = HTTPXRequest.do_request
+        remaining_failures = 1
+
+        async def fail_first_reply(self, url, method, request_data=None, **kwargs):
+            nonlocal remaining_failures
+            if remaining_failures and url.endswith("/sendMessage"):
+                remaining_failures -= 1
+                raise NetworkError("synthetic validation reply failure")
+            return await original_request(self, url, method, request_data, **kwargs)
+
+        monkeypatch.setattr(HTTPXRequest, "do_request", fail_first_reply)
+
+    prefix = "" if guided else "/lembrar "
+    await dispatch(application, 2, f"{prefix}Homologação às 99h")
+    assert replies[-1]["text"] == (
+        "Horário inválido. Use 09:30, 9h ou 9h30, com horas de 0 a 23 e minutos de 0 a 59."
+    )
+    tasks.create.assert_not_awaited()
+    if reply_fails:
+        assert "Falha ao processar atualização ou job (NetworkError)." in caplog.text
+        assert "synthetic validation reply failure" not in caplog.text
+    if not guided:
+        await dispatch(application, 3, "Homologação às 15h")
+        tasks.create.assert_not_awaited()
+
+    await dispatch(application, 4, f"{prefix}Homologação às 15h")
+    tasks.create.assert_awaited_once_with(
+        "51", 63, 4, "Homologação", datetime(2026, 12, 4, 18, tzinfo=UTC)
+    )
+    assert "Lembrete registrado" in replies[-1]["text"]
 
 
 @pytest.mark.asyncio

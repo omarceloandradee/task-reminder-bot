@@ -15,6 +15,7 @@ from telegram.ext import (
 from bot.handlers import reminders, tasks
 from bot.handlers.common import Services, cancel_operation, private_chat_only
 from bot.handlers.start import start
+from bot.models.task import InputError
 from bot.services.parser import TimeParser
 from bot.services.scheduler import ReminderScheduler
 from bot.services.supabase import connect
@@ -36,15 +37,17 @@ COMMANDS = {
 
 
 async def handle_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
-    error_type = type(context.error).__name__
-    logger.error("Falha ao processar atualização ou job (%s).", error_type)
+    error = context.error
+    cause = error.__cause__ if isinstance(error, InputError) else None
+    logger.error("Falha ao processar atualização ou job (%s).", type(cause or error).__name__)
     if isinstance(update, Update) and update.message and update.effective_chat:
         if update.effective_chat.type == "private":
-            text = (
-                "Não foi possível acessar as tarefas. Tente novamente em instantes."
-                if isinstance(context.error, RepositoryError)
-                else "Não foi possível concluir a operação. Confira /listar antes de tentar novamente."
-            )
+            if isinstance(error, InputError):
+                text = str(error)
+            elif isinstance(error, RepositoryError):
+                text = "Não foi possível acessar as tarefas. Tente novamente em instantes."
+            else:
+                text = "Não foi possível concluir a operação. Confira /listar antes de tentar novamente."
             try:
                 await update.message.reply_text(text)
             except Exception:
