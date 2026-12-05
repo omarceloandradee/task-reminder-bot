@@ -67,11 +67,8 @@ jobs:
       - name: Exercise the real local Data API
         run: |
           set -euo pipefail
-          status="$(npx --yes supabase@3.5.0 status --output-format env)"
-          key="$(sed -nE 's/^SERVICE_ROLE_KEY="?([^"]+)"?$/\1/p' <<< "$status")"
-          if [[ -z "$key" ]]; then
-            key="$(sed -nE 's/^SECRET_KEY="?([^"]+)"?$/\1/p' <<< "$status")"
-          fi
+          status="$(npx --yes supabase@3.5.0 status --output-format json)"
+          key="$(python -c 'import json, sys; env = json.load(sys.stdin)["env"]; print(env.get("SERVICE_ROLE_KEY") or env.get("SECRET_KEY") or "")' <<< "$status")"
           test -n "$key"
           echo "::add-mask::$key"
           TEST_SUPABASE_URL=http://127.0.0.1:54321 TEST_SUPABASE_BACKEND_KEY="$key" \
