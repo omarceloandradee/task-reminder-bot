@@ -111,7 +111,7 @@ The CLI command `npx --yes supabase@3.5.0 db reset` rebuilds the **disposable lo
 
 ## Staging acceptance
 
-The project owner confirmed **15 of 15 manual acceptance scenarios** using Telegram and a hosted Supabase staging database. The checks covered task management, guided commands, reminder delivery and recovery after restart, cancellation, isolation between two Telegram accounts, and group restrictions. The invalid-time regression was retested in Telegram. See the [acceptance test record](docs/testing/acceptance-tests.md) for the scope, automated evidence, and known limitations.
+The project owner confirmed **15 of 15 manual acceptance scenarios** between December 4 and 5, 2026, using Telegram and a hosted Supabase staging database. The checks covered task management, starting and cancelling a guided conversation, reminder delivery and recovery after restart, reminder cancellation, isolation between two Telegram accounts, and group restrictions. The invalid-time regression was retested in Telegram. See the [acceptance test record](docs/testing/acceptance-tests.md) for the scope, automated evidence, and known limitations.
 
 ## Security
 
