@@ -1,20 +1,17 @@
 from telegram import Update
 from telegram.ext import ContextTypes
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user_name = update.effective_user.first_name
-    welcome = (
-        f"Olá, {user_name}! 👋\n\n"
-        "Eu sou o *TaskReminderBot*, seu assistente pessoal de tarefas.\n\n"
-        "Aqui estão os comandos que você pode usar:\n"
-        "📝 `/add` - Adiciona uma nova tarefa simples\n"
-        "📋 `/listar` - Mostra todas as suas tarefas\n"
-        "🗑️ `/remover` - Remove uma tarefa pelo número\n"
-        "⏰ `/lembrar` - Cria um lembrete usando linguagem natural\n\n"
-        "Exemplos de `/lembrar`:\n"
-        "`/lembrar Ligar para cliente às 15h`\n"
-        "`/lembrar Reunião amanhã às 09:30`\n"
-        "`/lembrar Estudar daqui 2 horas`\n\n"
-        "Vamos começar?"
-    )
-    await update.message.reply_text(welcome, parse_mode='Markdown')
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message:
+        await update.message.reply_text(
+            "Olá! Eu sou o Task Reminder Bot. Gerencie suas tarefas em conversa privada.\n\n"
+            "/add — adiciona uma tarefa\n"
+            "/listar — mostra as tarefas e seus números\n"
+            "/lembrar — cria uma tarefa com lembrete\n"
+            "/concluir — marca uma tarefa como concluída\n"
+            "/editar — altera uma tarefa ou seu lembrete\n"
+            "/remover — remove uma tarefa\n"
+            "/cancelar — cancela a operação em andamento\n\n"
+            "Experimente /lembrar Estudar daqui 2 horas."
+        )
