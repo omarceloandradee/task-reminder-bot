@@ -127,7 +127,7 @@ python -m pip_audit --require-hashes -r requirements.txt
 python -m pip_audit --require-hashes -r requirements-dev.txt
 ```
 
-The default suite exercises the parser, configuration, Telegram handlers through a simulated Telegram API, and persistence queries through an HTTP mock. The real Supabase test is explicitly skipped when its two environment variables are absent. To run it, start a freshly reset **disposable local** Supabase stack, set `TEST_SUPABASE_URL` to its loopback API URL and `TEST_SUPABASE_BACKEND_KEY` to its local backend key, then run:
+The default suite exercises the parser, configuration, Telegram handlers through a simulated Telegram API, and persistence queries through an HTTP mock. The real Supabase test is optional locally and required in its GitHub Actions job. It checks concurrent claims, abandoned leases, stale acknowledgements and retry timing. To run it, start a freshly reset **disposable local** Supabase stack, set `TEST_SUPABASE_URL` to its loopback API URL and `TEST_SUPABASE_BACKEND_KEY` to its local backend key, then run:
 
 ```bash
 python -m pytest -q tests/integration/test_supabase_live.py

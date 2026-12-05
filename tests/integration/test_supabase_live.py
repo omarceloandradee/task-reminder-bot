@@ -18,6 +18,8 @@ async def test_live_isolation_idempotency_and_atomic_claim():
     url = os.getenv("TEST_SUPABASE_URL")
     key = os.getenv("TEST_SUPABASE_BACKEND_KEY")
     if not url and not key:
+        if os.getenv("GITHUB_ACTIONS") == "true":
+            pytest.fail("The GitHub Actions Data API job requires explicit local credentials.")
         pytest.skip("No isolated real Supabase Data API configured")
     if not (url and key) or urlsplit(url).hostname not in LOOPBACK_HOSTS:
         pytest.fail("Use a disposable loopback Supabase Data API and its local backend key.")
@@ -50,8 +52,33 @@ async def test_live_isolation_idempotency_and_atomic_claim():
         results = await asyncio.gather(first.claim(86400, 3), second.claim(86400, 3))
         reserved = [item for item in results if item is not None]
         assert len(reserved) == 1 and reserved[0].id == task.id
-        assert await first.finish(reserved[0], message_id=900)
-        assert not await second.finish(reserved[0], message_id=901)
+        original = reserved[0]
+        assert original.attempts == 1 and original.reservation is not None
+
+        # Age this synthetic reservation without waiting for the production lease.
+        await (
+            first_client.table("tasks")
+            .update({"reservation_until": (datetime.now(UTC) - timedelta(seconds=1)).isoformat()})
+            .eq("id", str(task.id))
+            .execute()
+        )
+        recovered = await second.claim(86400, 3)
+        assert recovered is not None and recovered.id == task.id
+        assert recovered.attempts == 2 and recovered.reservation != original.reservation
+        assert not await first.finish(original, message_id=900)
+        assert await second.finish(recovered, error="telegram_rate_limit", retry_seconds=120)
+        assert await first.claim(86400, 3) is None
+
+        await (
+            first_client.table("tasks")
+            .update({"next_attempt_at": (datetime.now(UTC) - timedelta(seconds=1)).isoformat()})
+            .eq("id", str(task.id))
+            .execute()
+        )
+        final = await first.claim(86400, 3)
+        assert final is not None and final.id == task.id and final.attempts == 3
+        assert await first.finish(final, message_id=901)
+        assert not await second.finish(final, message_id=902)
         assert await first.remove(owner, task.reference)
         assert not await second.create(owner, chat, 1, "Mesmo após exclusão", due)
         assert await first.list_page(owner, 1) == ([], False)

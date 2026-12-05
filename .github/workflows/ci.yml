@@ -12,7 +12,7 @@ jobs:
   python:
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-24.04, windows-2025]
     runs-on: ${{ matrix.os }}
     env:
       PTB_TIMEDELTA: "true"
@@ -34,7 +34,7 @@ jobs:
           python -m pip_audit --require-hashes -r requirements-dev.txt
 
   supabase-local:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -45,11 +45,19 @@ jobs:
           python-version: "3.13"
       - run: python -m pip install --require-hashes -r requirements-dev.txt
       - name: Start a disposable Supabase stack
-        run: npx --yes supabase@3.5.0 start --output-format json > /dev/null
+        run: |
+          set -euo pipefail
+          test "$(npx --yes supabase@3.5.0 --version)" = 3.5.0
+          docker version --format '{{.Server.Version}}'
+          npx --yes supabase@3.5.0 start --output-format json > /dev/null
       - name: Verify fresh and legacy databases
         run: |
           set -euo pipefail
-          db=(docker exec -i supabase_db_task-reminder-v2-local psql -U postgres -d postgres -v ON_ERROR_STOP=1)
+          db_container=supabase_db_task-reminder-v2-local
+          docker inspect --format '{{.Config.Image}}' "$db_container"
+          db=(docker exec -i "$db_container" psql -U postgres -d postgres -v ON_ERROR_STOP=1)
+          version="$("${db[@]}" -Atc 'show server_version_num')"
+          [[ "$version" -ge 170000 && "$version" -lt 180000 ]]
           "${db[@]}" < tests/database/reminder_checks.sql
           npx --yes supabase@3.5.0 db reset --version 20261205013152
           "${db[@]}" < tests/database/legacy_fixture.sql

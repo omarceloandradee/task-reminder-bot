@@ -5,12 +5,14 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID
 
+import httpx
 import pytest
 from telegram import Bot
 from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter
 
 from bot.models.task import DeliveryState, Task
 from bot.services.scheduler import ReminderScheduler
+from bot.services.supabase import connect
 from bot.services.task_service import RepositoryError, TaskService
 from config import Settings
 
@@ -115,3 +117,50 @@ async def test_database_failure_before_claim_sends_nothing(delivery):
     await ReminderScheduler(tasks, SETTINGS).process(bot)
     tasks.claim.assert_not_awaited()
     bot.send_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["edit", "remove", "complete"])
+async def test_task_mutation_waits_for_an_in_flight_send(monkeypatch, operation):
+    sending = asyncio.Event()
+    release = asyncio.Event()
+    mutation_started = asyncio.Event()
+    writes = []
+
+    def transport(request):
+        writes.append(request.url.path)
+        if request.url.path.endswith("/complete_task"):
+            return httpx.Response(200, json=True)
+        return httpx.Response(200, json=[{"id": str(RESERVED.id)}])
+
+    async def send_message(**kwargs):
+        sending.set()
+        await release.wait()
+        return SimpleNamespace(message_id=33)
+
+    async with connect(SETTINGS, httpx.MockTransport(transport)) as client:
+        tasks = TaskService(client)
+        monkeypatch.setattr(tasks, "sweep", AsyncMock())
+        monkeypatch.setattr(tasks, "claim", AsyncMock(side_effect=[RESERVED, None]))
+        finish = AsyncMock(return_value=True)
+        monkeypatch.setattr(tasks, "finish", finish)
+        bot = AsyncMock(spec=Bot)
+        bot.send_message.side_effect = send_message
+
+        async def mutate():
+            mutation_started.set()
+            if operation == "edit":
+                return await tasks.edit("51", 4, 63, description="Alterada")
+            return await getattr(tasks, operation)("51", 4)
+
+        async with asyncio.timeout(5), asyncio.TaskGroup() as group:
+            group.create_task(ReminderScheduler(tasks, SETTINGS).process(bot))
+            await sending.wait()
+            mutation = group.create_task(mutate())
+            await mutation_started.wait()
+            assert not writes
+            assert not mutation.done()
+            release.set()
+        assert mutation.result()
+        assert len(writes) == 1
+        finish.assert_awaited_once_with(RESERVED, message_id=33)
