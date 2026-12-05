@@ -109,6 +109,10 @@ The CLI command `npx --yes supabase@3.5.0 db reset` rebuilds the **disposable lo
 - **Duplicate delivery is possible.** Telegram can accept a message just before the process loses the connection or fails to record the result. After the reservation expires, the next attempt may deliver another copy. Delivery timing is approximate and depends on the polling interval, queue backlog, and API availability.
 - The supported deployment uses **one continuously running instance**. Edits, completion, removal and outgoing sends are serialized within that process. An operation applied before a new attempt prevents the old schedule from being sent. A network request already in progress may reach Telegram before cancellation completes.
 
+## Staging acceptance
+
+The project owner confirmed **15 of 15 manual acceptance scenarios** using Telegram and a hosted Supabase staging database. The checks covered task management, guided commands, reminder delivery and recovery after restart, cancellation, isolation between two Telegram accounts, and group restrictions. The invalid-time regression was retested in Telegram. See the [acceptance test record](docs/testing/acceptance-tests.md) for the scope, automated evidence, and known limitations.
+
 ## Security
 
 Task operations use the Telegram user ID as owner and the originating private chat as destination. Every interactive read and mutation is owner-scoped. The migrations enable RLS, deny direct access to the public API roles, and grant the backend role only the operations required by the application for this table, its identity sequence and its RPCs. The Supabase backend credential itself can bypass RLS and may have broader access within its project. Keep this server-only credential in a dedicated project and rotate it if exposed. Application logs omit descriptions, raw upstream errors, chat identifiers and credentials.
