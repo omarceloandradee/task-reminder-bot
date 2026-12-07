@@ -1,12 +1,10 @@
 # Task Reminder Bot
 
-A Telegram bot for capturing personal tasks and scheduling reminders in Portuguese. You can add a task while you are already in Telegram, list it later by its permanent number, and receive a reminder without keeping a separate app open.
-
-The bot runs on Python 3.13 with python-telegram-bot, APScheduler through JobQueue, and Supabase PostgreSQL. Reminder phrases are processed by a deterministic parser.
+Telegram bot for personal task management and reminders, with Portuguese commands and deterministic natural-language scheduling. PostgreSQL persists tasks and delivery state so eligible reminders can resume after a restart.
 
 ## Commands
 
-Use these commands in a **private chat** with the bot. For add, remind, remove, complete, and edit, omitting the arguments opens a guided conversation. An operation in progress can be cancelled with `/cancelar`.
+Task commands run in private chats. Enter `/add`, `/lembrar`, `/remover`, `/concluir`, or `/editar` without arguments to open a guided conversation. Use `/cancelar` to end the conversation.
 
 | Command | What it does |
 | --- | --- |
@@ -21,11 +19,13 @@ Use these commands in a **private chat** with the bot. For add, remind, remove, 
 | `/remover 42` | Removes task 42 from the list and cancels delivery. |
 | `/cancelar` | Ends the current conversation. To cancel a saved reminder, use `/editar 42 --sem-lembrete`. |
 
-The number in the list is a permanent database reference. Pagination, restarts, and the deletion of other tasks leave that reference valid for the same task.
+Task numbers are stable database references across pagination, restarts, and changes to other tasks.
 
-The parser accepts forms such as `às 15h`, `às 15h30`, `amanhã às 09:30`, `daqui 2 horas`, and `daqui a 15 minutos`. A clock time without a day means the next occurrence in the configured time zone. Relative intervals must be from one minute to 365 days. The parser rejects incomplete times, multiple scheduling expressions, ambiguous or nonexistent civil times, and descriptions outside the one-to-500-character limit.
+The parser accepts expressions such as `às 15h`, `às 15h30`, `amanhã às 09:30`, and `daqui a 15 minutos`. A clock time without a day resolves to its next occurrence in the configured time zone. Relative intervals range from one minute to 365 days. The parser rejects incomplete times, multiple scheduling expressions, ambiguous or nonexistent local times, and descriptions outside the 1–500 character limit.
 
 ## Architecture
+
+The application runs on Python 3.13 and uses python-telegram-bot for long polling, APScheduler through JobQueue for periodic delivery, and the Supabase Data API for asynchronous PostgreSQL access.
 
 ```mermaid
 flowchart LR
@@ -48,14 +48,15 @@ bot/models/               Task and delivery types
 bot/services/             Parser, async persistence and delivery
 supabase/                 Local configuration and versioned migrations
 tests/unit/               Parser and settings tests
-tests/integration/        Mocked API tests and opt-in real Data API test
+tests/integration/        Simulated Telegram and HTTP tests, plus a real Data API test
 tests/database/           SQL assertions and synthetic legacy fixture
+docs/testing/             Staging acceptance and test evidence
 .github/workflows/        Python and disposable Supabase validation
 ```
 
 ## Local setup
 
-Use Python 3.13. The project was verified locally with Python 3.13.17 on Windows. A separate CI workflow is configured for Python 3.13 on Linux and Windows. The local database setup uses Docker and Supabase CLI 3.5.0. The commands below invoke the pinned CLI with Node.js/npm.
+Local development requires Python 3.13, Docker, and Node.js with npm. The database commands use Supabase CLI 3.5.0.
 
 ### Windows (PowerShell)
 
@@ -85,7 +86,7 @@ cp .env.example .env
 3. Run `npx --yes supabase@3.5.0 status` locally. Set `SUPABASE_URL` to the local API URL and `SUPABASE_KEY` to the local backend secret or service-role key. Keep both keys and bot tokens out of source control and shared output.
 4. Start the bot with `.venv\Scripts\python.exe main.py` on Windows or `python main.py` in the activated Linux environment. Send `/start` to it in Telegram.
 
-The CLI command `npx --yes supabase@3.5.0 db reset` rebuilds the **disposable local** database from migrations and erases its contents. Use it only for a local database you intend to reset. For a future migration of an existing database, first compare its schema with the baseline and test a sanitized copy locally.
+`npx --yes supabase@3.5.0 db reset` erases and rebuilds the **disposable local** database from the versioned migrations. Before migrating an existing database, compare its schema with the baseline and rehearse the upgrade on a sanitized copy.
 
 ### Environment variables
 
@@ -101,23 +102,26 @@ The CLI command `npx --yes supabase@3.5.0 db reset` rebuilds the **disposable lo
 
 ## Reliability and data model
 
-- PostgreSQL stores the task and its delivery state before the bot confirms registration. The repeating JobQueue job starts shortly after initialization and claims work in batches. Restarting the app keeps due reminders eligible while they are within the configured grace window.
-- A task has a UUID, a permanent numeric reference, a Telegram owner, a delivery chat, and immutable source message identifiers. The unique source pair makes creation idempotent across retries, including after removal. Removal clears the description, due time and delivery metadata. It retains a tombstone with the minimum identifiers used for deduplication and ownership.
-- The database stores the deadline as `timestamptz` and tracks delivery separately from task status. Delivery can be absent, legacy, pending, reserved, sent, expired, failed or cancelled. A row imported from the v1 schema with an existing deadline is preserved as legacy. Use `/editar <número> --lembrete ...` to provide a fresh schedule and destination.
-- A claim atomically selects and reserves a due row using a row lock and an attempt-specific UUID. An abandoned reservation becomes reclaimable after 120 seconds while its delivery window and attempt budget allow. A stale consumer cannot finish a newer reservation.
-- Network failures use exponential backoff. Telegram `RetryAfter` sets that reminder's next permitted attempt persistently and pauses the running worker temporarily. Permanent errors stop retries. After the grace window, an outstanding reminder is marked expired. A crashed final attempt can end in failure even if Telegram accepted it.
-- **Duplicate delivery is possible.** Telegram can accept a message just before the process loses the connection or fails to record the result. After the reservation expires, the next attempt may deliver another copy. Delivery timing is approximate and depends on the polling interval, queue backlog, and API availability.
-- The supported deployment uses **one continuously running instance**. Edits, completion, removal and outgoing sends are serialized within that process. An operation applied before a new attempt prevents the old schedule from being sent. A network request already in progress may reach Telegram before cancellation completes.
+- **Persistence.** PostgreSQL stores tasks and delivery state before the bot confirms registration. Deadlines use `timestamptz`, and delivery state is tracked separately from task status. The repeating job claims eligible reminders in batches, including reminders that became due during downtime.
+- **Idempotent creation.** A unique source chat and message pair deduplicates task creation. Removal clears the description, due time, and delivery metadata while retaining the identifiers needed for ownership and deduplication.
+- **Reservations.** A PostgreSQL row lock and an attempt-specific UUID let the worker reserve a due reminder atomically. Abandoned reservations can be reclaimed after 120 seconds within the delivery window and attempt budget. A stale token cannot acknowledge a newer reservation.
+- **Retries and expiry.** Network errors use exponential backoff. Telegram `RetryAfter` persists the reminder's next eligible attempt and temporarily pauses the worker. Permanent errors stop retries, and outstanding reminders expire after the grace window.
+- **Legacy data.** The v1 migration preserves reminders with existing deadlines in the `legacy` state. These reminders require an explicit schedule and destination before delivery. Use `/editar <número> --lembrete ...` to set both.
 
-## Staging acceptance
+## Operational limits
 
-The project owner confirmed **15 of 15 manual acceptance scenarios** between December 4 and 5, 2026, using Telegram and a hosted Supabase staging database. The checks covered task management, starting and cancelling a guided conversation, reminder delivery and recovery after restart, reminder cancellation, isolation between two Telegram accounts, and group restrictions. The invalid-time regression was retested in Telegram. See the [acceptance test record](docs/testing/acceptance-tests.md) for the scope, automated evidence, and known limitations.
+- Run one bot instance per deployment. The process serializes edits, completion, removal, and outgoing sends.
+- Delivery timing depends on the polling interval, queue backlog, and API availability.
+- Duplicate delivery is possible when Telegram accepts a message and the process loses the connection or fails to persist the acknowledgement. A final attempt can be marked failed even if Telegram accepted it.
+- Cancellation can prevent a new attempt. A send already in flight may still reach Telegram.
 
 ## Security
 
-Task operations use the Telegram user ID as owner and the originating private chat as destination. Every interactive read and mutation is owner-scoped. The migrations enable RLS, deny direct access to the public API roles, and grant the backend role only the operations required by the application for this table, its identity sequence and its RPCs. The Supabase backend credential itself can bypass RLS and may have broader access within its project. Keep this server-only credential in a dedicated project and rotate it if exposed. Application logs omit descriptions, raw upstream errors, chat identifiers and credentials.
+Interactive reads and mutations are scoped to the Telegram account that owns the task. Reminders are sent to the originating private chat. Migrations enable row-level security (RLS) and revoke table and RPC access from public API roles. The backend role has the table, sequence, and RPC permissions needed by the bot. A Supabase backend credential can bypass RLS and may grant broader project access, so keep it server-side in a dedicated project and rotate it if exposed. Application logs omit task descriptions, raw upstream errors, chat identifiers, and credentials.
 
 ## Verification
+
+**15 of 15 manual staging scenarios passed on December 4–5, 2026** using Telegram and hosted Supabase. Coverage included task management, opening and cancelling a guided conversation, delivery and recovery after restart, reminder cancellation, account isolation, group restrictions, and the invalid-time regression. The [acceptance test record](docs/testing/acceptance-tests.md) separates manual staging results from automated tests and their dependencies.
 
 Install the development lock in the virtual environment, using `.venv\Scripts\python.exe` in place of `python` on Windows if the environment is not activated.
 
@@ -131,13 +135,13 @@ python -m pip_audit --require-hashes -r requirements.txt
 python -m pip_audit --require-hashes -r requirements-dev.txt
 ```
 
-The default suite exercises the parser, configuration, Telegram handlers through a simulated Telegram API, and persistence queries through an HTTP mock. The real Supabase test is optional locally and required in its GitHub Actions job. It checks concurrent claims, abandoned leases, stale acknowledgements and retry timing. To run it, start a freshly reset **disposable local** Supabase stack, set `TEST_SUPABASE_URL` to its loopback API URL and `TEST_SUPABASE_BACKEND_KEY` to its local backend key, then run:
+The default suite covers parsing, configuration, Telegram handlers with a simulated API, and persistence requests with an HTTP mock. GitHub Actions requires a separate real Data API test for concurrent claims, lease recovery, stale acknowledgements, and retry timing. To run that test locally, start a freshly reset **disposable Supabase stack**, set `TEST_SUPABASE_URL` to its loopback API URL and `TEST_SUPABASE_BACKEND_KEY` to its backend key, then run:
 
 ```bash
 python -m pytest -q tests/integration/test_supabase_live.py
 ```
 
-On a disposable Supabase stack, PostgreSQL assertions can also run through the container's `psql`. The following shell example checks a fresh database and then exercises the synthetic legacy upgrade. The same sequence is configured in the CI workflow.
+The CI workflow runs these PostgreSQL assertions against a fresh database and a synthetic legacy upgrade. Run the same sequence on a disposable stack:
 
 ```bash
 docker exec -i supabase_db_task-reminder-v2-local psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/database/reminder_checks.sql
@@ -149,4 +153,4 @@ docker exec -i supabase_db_task-reminder-v2-local psql -U postgres -d postgres -
 
 The requirements files pin direct and transitive versions with hashes. When updating dependencies, regenerate the locks with `uv pip compile --universal --python-version 3.13 --generate-hashes`, compiling `requirements.in` first and using `-c requirements.txt` for `requirements-dev.in`. Re-run both dependency audits and the suite.
 
-If you deploy the bot later, use a process with automatic restarts, one replica, and monitored database availability, failed or expired deliveries, and delivery lag. Use a dedicated Telegram token and Supabase project for each environment.
+Use automatic restarts and one replica per deployment. Monitor database availability, failed or expired deliveries, and delivery lag. Use a dedicated Telegram token and Supabase project for each environment.
