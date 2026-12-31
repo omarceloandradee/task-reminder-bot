@@ -1,6 +1,8 @@
-# Task Reminder Bot
+# Task Reminder Bot 2.0
 
-Telegram bot for personal task management and reminders, with Portuguese commands and deterministic natural-language scheduling. PostgreSQL persists tasks and delivery state so eligible reminders can resume after a restart.
+I built this Telegram bot to manage tasks and reminders with Portuguese commands. It parses time expressions such as `amanhã às 09:30` without an AI model. PostgreSQL stores tasks and reminder delivery state so eligible reminders can resume after a restart.
+
+[Open the bot on Telegram](https://t.me/AutomatedTaskReminder_Bot)
 
 ## Commands
 
@@ -121,7 +123,7 @@ Interactive reads and mutations are scoped to the Telegram account that owns the
 
 ## Verification
 
-**15 of 15 manual staging scenarios passed on December 4–5, 2026** using Telegram and hosted Supabase. Coverage included task management, opening and cancelling a guided conversation, delivery and recovery after restart, reminder cancellation, account isolation, group restrictions, and the invalid-time regression. The [acceptance test record](docs/testing/acceptance-tests.md) separates manual staging results from automated tests and their dependencies.
+15 of 15 manual staging scenarios passed on December 4–5, 2026 using Telegram and hosted Supabase. Coverage included task management, opening and cancelling a guided conversation, delivery and recovery after restart, reminder cancellation, account isolation, group restrictions, and the invalid-time regression. The [acceptance test record](docs/testing/acceptance-tests.md) separates manual staging results from automated tests and their dependencies.
 
 Install the development lock in the virtual environment, using `.venv\Scripts\python.exe` in place of `python` on Windows if the environment is not activated.
 
@@ -154,3 +156,7 @@ docker exec -i supabase_db_task-reminder-v2-local psql -U postgres -d postgres -
 The requirements files pin direct and transitive versions with hashes. When updating dependencies, regenerate the locks with `uv pip compile --universal --python-version 3.13 --generate-hashes`, compiling `requirements.in` first and using `-c requirements.txt` for `requirements-dev.in`. Re-run both dependency audits and the suite.
 
 Use automatic restarts and one replica per deployment. Monitor database availability, failed or expired deliveries, and delivery lag. Use a dedicated Telegram token and Supabase project for each environment.
+
+## License
+
+The repository is public. I have not assigned a project-wide reuse license.
